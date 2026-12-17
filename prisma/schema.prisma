@@ -1,315 +1,776 @@
-// Afconomy data model
-//
-// Relational tables (users, newsroom, broadcasts) live alongside time-series
-// tables (asset_prices, indicator_observations). Prisma owns the table
-// definitions; converting the time-series tables to TimescaleDB hypertables
-// (plus compression) is hand-written SQL at the end of the init migration and
-// is skipped automatically on plain PostgreSQL.
-
 generator client {
-  provider = "prisma-client"
-  output   = "../generated/prisma"
+  provider = "prisma-client-js"
 }
 
 datasource db {
   provider = "postgresql"
+  url      = env("DATABASE_URL")
 }
 
-// =========================================================
-// Enums
-// =========================================================
-
-enum UserRole {
-  READER
-  JOURNALIST
-  EDITOR
-  ADMIN
-}
-
-enum SubscriptionTier {
-  FREE
-  PREMIUM
-  ELITE
-}
-
-enum SubscriptionStatus {
-  ACTIVE
-  TRIALING
-  PAST_DUE
-  CANCELED
-  EXPIRED
-}
-
-enum RegionBloc {
-  ECOWAS
-  SADC
-  EAC
-  MAGHREB
-  ECCAS
-  PAN_AFRICAN
-}
-
-enum AssetClass {
-  STOCK
-  INDEX
-  FX
-  BOND
-  COMMODITY
-}
-
-enum AlertDelivery {
-  TERMINAL_ONLY
-  SMS
-  ALL
-}
-
-enum ArticleCategory {
-  POLICY
-  SOCIO_ECONOMIC
-  MARKETS
-  POLITICS
-  TRADE
-}
-
-enum ArticleStatus {
-  DRAFT
-  PUBLISHED
-  ARCHIVED
-}
-
-enum BroadcastStatus {
-  SCHEDULED
-  LIVE
-  ENDED
-}
-
-enum IndicatorFrequency {
-  DAILY
-  MONTHLY
-  QUARTERLY
-  ANNUAL
-}
-
-// =========================================================
-// Accounts & subscriptions
-// =========================================================
+// ═══════════════════════════════════════════
+// USERS & AUTH
+// ═══════════════════════════════════════════
 
 model User {
-  id        String   @id @default(uuid()) @db.Uuid
-  email     String   @unique
-  name      String?
-  role      UserRole @default(READER)
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+  id            String    @id @default(cuid())
+  email         String    @unique
+  passwordHash  String?
+  name          String?
+  displayName   String?
+  avatar        String?
+  bio           String?
+  country       String?   // ISO 3166-1 alpha-2
+  role          UserRole  @default(USER)
+  verified      Boolean   @default(false)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
 
-  subscription Subscription?
-  preferences  TraderPreference?
-  author       Author?
-  watchlist    WatchlistItem[]
+  // Relations
+  accounts      Account[]
+  sessions      Session[]
+  watchlists    Watchlist[]
+  communities   CommunityMember[]
+  ownedCommunities Community[]
+  messages      Message[]
+  comments      NewsComment[]
+  bookmarks     Bookmark[]
+  notifications Notification[]
+  businessProfile BusinessProfile?
 
   @@map("users")
 }
 
-model Subscription {
-  id               String             @id @default(uuid()) @db.Uuid
-  userId           String             @unique @map("user_id") @db.Uuid
-  tier             SubscriptionTier   @default(FREE)
-  status           SubscriptionStatus @default(ACTIVE)
-  currentPeriodEnd DateTime?          @map("current_period_end") @db.Timestamptz
-  createdAt        DateTime           @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt        DateTime           @updatedAt @map("updated_at") @db.Timestamptz
+enum UserRole {
+  USER
+  JOURNALIST
+  ANALYST
+  EDITOR
+  ADMIN
+  SUPER_ADMIN
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@index([tier, status])
-  @@map("subscriptions")
+  @@unique([provider, providerAccountId])
+  @@map("accounts")
 }
 
-model TraderPreference {
-  userId       String        @id @map("user_id") @db.Uuid
-  regions      RegionBloc[]
-  assetClasses AssetClass[]  @map("asset_classes")
-  delivery     AlertDelivery @default(TERMINAL_ONLY)
-  updatedAt    DateTime      @updatedAt @map("updated_at") @db.Timestamptz
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@map("trader_preferences")
+  @@map("sessions")
 }
 
-model WatchlistItem {
-  userId    String   @map("user_id") @db.Uuid
-  symbol    String   @db.VarChar(20)
-  position  Int      @default(0)
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+// ═══════════════════════════════════════════
+// AFRICAN STOCK EXCHANGES & MARKET DATA
+// ═══════════════════════════════════════════
 
-  user  User           @relation(fields: [userId], references: [id], onDelete: Cascade)
-  asset FinancialAsset @relation(fields: [symbol], references: [symbol], onDelete: Cascade)
+model StockExchange {
+  id           String   @id @default(cuid())
+  name         String   // e.g. "Nigerian Exchange Group"
+  shortName    String   @unique // e.g. "NGX"
+  country      String   // ISO code
+  countryName  String
+  timezone     String   // e.g. "Africa/Lagos"
+  currency     String   // ISO 4217
+  website      String?
+  openTime     String?  // "09:30"
+  closeTime    String?  // "14:30"
+  isOpen       Boolean  @default(false)
+  logoUrl      String?
+  description  String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
-  @@id([userId, symbol])
-  @@map("watchlist_items")
+  // Relations
+  stocks       Stock[]
+  indices      MarketIndex[]
+
+  @@map("stock_exchanges")
 }
 
-// =========================================================
-// Newsroom
-// =========================================================
+model Stock {
+  id           String   @id @default(cuid())
+  symbol       String   // e.g. "DANGCEM"
+  name         String   // e.g. "Dangote Cement Plc"
+  exchangeId   String
+  sector       String?
+  industry     String?
+  currency     String
+  currentPrice Decimal? @db.Decimal(18, 4)
+  previousClose Decimal? @db.Decimal(18, 4)
+  change       Decimal? @db.Decimal(18, 4)
+  changePercent Decimal? @db.Decimal(8, 4)
+  dayHigh      Decimal? @db.Decimal(18, 4)
+  dayLow       Decimal? @db.Decimal(18, 4)
+  volume       BigInt?
+  marketCap    Decimal? @db.Decimal(24, 2)
+  week52High   Decimal? @db.Decimal(18, 4)
+  week52Low    Decimal? @db.Decimal(18, 4)
+  pe           Decimal? @db.Decimal(10, 2)
+  eps          Decimal? @db.Decimal(18, 4)
+  dividend     Decimal? @db.Decimal(18, 4)
+  dividendYield Decimal? @db.Decimal(8, 4)
+  isActive     Boolean  @default(true)
+  lastUpdated  DateTime?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
-model Author {
-  id        String   @id @default(uuid()) @db.Uuid
-  userId    String?  @unique @map("user_id") @db.Uuid
-  name      String   @db.VarChar(255)
-  slug      String   @unique @db.VarChar(255)
-  role      String   @default("Financial Analyst") @db.VarChar(100)
-  bio       String?
-  avatarUrl String?  @map("avatar_url")
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  // Relations
+  exchange     StockExchange @relation(fields: [exchangeId], references: [id])
+  priceHistory StockPrice[]
+  watchlists   WatchlistItem[]
 
-  user     User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
-  articles Article[]
-  hosted   Broadcast[]
-
-  @@map("authors")
+  @@unique([symbol, exchangeId])
+  @@index([exchangeId])
+  @@index([sector])
+  @@map("stocks")
 }
 
-model Article {
-  id          String          @id @default(uuid()) @db.Uuid
-  authorId    String?         @map("author_id") @db.Uuid
-  title       String          @db.VarChar(500)
-  slug        String          @unique @db.VarChar(500)
-  excerpt     String?         @db.VarChar(1000)
-  content     String
-  category    ArticleCategory
-  region      RegionBloc
-  // ISO 3166-1 alpha-2, when the story is about a single country
-  country     String?         @db.Char(2)
-  tags        String[]
-  status      ArticleStatus   @default(DRAFT)
-  isPremium   Boolean         @default(false) @map("is_premium")
-  publishedAt DateTime?       @map("published_at") @db.Timestamptz
-  createdAt   DateTime        @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt   DateTime        @updatedAt @map("updated_at") @db.Timestamptz
+model StockPrice {
+  id        String   @id @default(cuid())
+  stockId   String
+  open      Decimal  @db.Decimal(18, 4)
+  high      Decimal  @db.Decimal(18, 4)
+  low       Decimal  @db.Decimal(18, 4)
+  close     Decimal  @db.Decimal(18, 4)
+  volume    BigInt
+  date      DateTime @db.Date
+  createdAt DateTime @default(now())
 
-  author Author?        @relation(fields: [authorId], references: [id], onDelete: SetNull)
-  assets ArticleAsset[]
+  stock Stock @relation(fields: [stockId], references: [id], onDelete: Cascade)
 
-  @@index([status, publishedAt(sort: Desc)])
-  @@index([category, publishedAt(sort: Desc)])
-  @@index([region, publishedAt(sort: Desc)])
-  @@index([tags], type: Gin)
-  @@map("articles")
+  @@unique([stockId, date])
+  @@index([stockId, date])
+  @@map("stock_prices")
 }
 
-// Tickers mentioned in an article — lets the terminal show the price
-// action of a company at the moment a story was published.
-model ArticleAsset {
-  articleId String @map("article_id") @db.Uuid
-  symbol    String @db.VarChar(20)
+model MarketIndex {
+  id           String   @id @default(cuid())
+  name         String   // e.g. "NGX All-Share Index"
+  symbol       String   @unique
+  exchangeId   String
+  value        Decimal? @db.Decimal(18, 4)
+  change       Decimal? @db.Decimal(18, 4)
+  changePercent Decimal? @db.Decimal(8, 4)
+  dayHigh      Decimal? @db.Decimal(18, 4)
+  dayLow       Decimal? @db.Decimal(18, 4)
+  yearHigh     Decimal? @db.Decimal(18, 4)
+  yearLow      Decimal? @db.Decimal(18, 4)
+  lastUpdated  DateTime?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
-  article Article        @relation(fields: [articleId], references: [id], onDelete: Cascade)
-  asset   FinancialAsset @relation(fields: [symbol], references: [symbol], onDelete: Cascade)
+  exchange StockExchange @relation(fields: [exchangeId], references: [id])
 
-  @@id([articleId, symbol])
-  @@index([symbol])
-  @@map("article_assets")
+  @@index([exchangeId])
+  @@map("market_indices")
 }
 
-// =========================================================
-// Markets (metadata is relational, prices are a hypertable)
-// =========================================================
+// ═══════════════════════════════════════════
+// AFRICAN CURRENCIES
+// ═══════════════════════════════════════════
 
-model FinancialAsset {
-  // e.g. 'NGX:DANGCEM', 'JSE:SOL', 'USD/NGN'
-  symbol     String     @id @db.VarChar(20)
-  name       String     @db.VarChar(255)
-  assetClass AssetClass @map("asset_class")
-  exchange   String?    @db.VarChar(100)
-  currency   String     @db.VarChar(10)
-  country    String?    @db.Char(2)
-  region     RegionBloc
-  isActive   Boolean    @default(true) @map("is_active")
-  createdAt  DateTime   @default(now()) @map("created_at") @db.Timestamptz
+model Currency {
+  id           String   @id @default(cuid())
+  code         String   @unique // ISO 4217 e.g. "NGN"
+  name         String   // "Nigerian Naira"
+  symbol       String   // "₦"
+  country      String
+  countryCode  String   // ISO 3166
+  flagEmoji    String?
+  rateToUSD    Decimal? @db.Decimal(18, 8)
+  rateToEUR    Decimal? @db.Decimal(18, 8)
+  rateToGBP    Decimal? @db.Decimal(18, 8)
+  change24h    Decimal? @db.Decimal(8, 4) // % change
+  change7d     Decimal? @db.Decimal(8, 4)
+  change30d    Decimal? @db.Decimal(8, 4)
+  change1y     Decimal? @db.Decimal(8, 4)
+  dayHigh      Decimal? @db.Decimal(18, 8)
+  dayLow       Decimal? @db.Decimal(18, 8)
+  lastUpdated  DateTime?
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
-  prices    AssetPrice[]
-  articles  ArticleAsset[]
-  watchlist WatchlistItem[]
+  rateHistory  CurrencyRate[]
 
-  @@index([assetClass])
-  @@index([region])
-  @@map("financial_assets")
+  @@map("currencies")
 }
 
-// TimescaleDB hypertable, partitioned on `time`.
-model AssetPrice {
-  time   DateTime @db.Timestamptz
-  symbol String   @db.VarChar(20)
-  open   Decimal  @db.Decimal(18, 4)
-  high   Decimal  @db.Decimal(18, 4)
-  low    Decimal  @db.Decimal(18, 4)
-  close  Decimal  @db.Decimal(18, 4)
-  volume Decimal? @db.Decimal(18, 2)
+model CurrencyRate {
+  id         String   @id @default(cuid())
+  currencyId String
+  rateToUSD  Decimal  @db.Decimal(18, 8)
+  date       DateTime @db.Date
+  createdAt  DateTime @default(now())
 
-  asset FinancialAsset @relation(fields: [symbol], references: [symbol])
+  currency Currency @relation(fields: [currencyId], references: [id], onDelete: Cascade)
 
-  @@id([time, symbol])
-  @@index([symbol, time(sort: Desc)])
-  @@map("asset_prices")
+  @@unique([currencyId, date])
+  @@index([currencyId, date])
+  @@map("currency_rates")
 }
 
-// Macro series from AfDB / World Bank / central banks (CPI, policy rate, GDP…)
+// ═══════════════════════════════════════════
+// AFRICAN ECONOMIES
+// ═══════════════════════════════════════════
+
+model Country {
+  id              String   @id @default(cuid())
+  name            String   @unique
+  code            String   @unique // ISO 3166-1 alpha-2
+  code3           String?  // ISO 3166-1 alpha-3
+  region          String   // "West Africa", "East Africa", etc.
+  subRegion       String?
+  capital         String?
+  population      BigInt?
+  area            Decimal? @db.Decimal(14, 2) // sq km
+  flagEmoji       String?
+  flagUrl         String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  economicData    EconomicIndicator[]
+  economicReports EconomicReport[]
+
+  @@map("countries")
+}
+
 model EconomicIndicator {
-  id        String             @id @default(uuid()) @db.Uuid
-  // e.g. 'NG.CPI.YOY', 'ZA.POLICY_RATE'
-  code      String             @unique @db.VarChar(50)
-  name      String             @db.VarChar(255)
-  country   String             @db.Char(2)
-  region    RegionBloc
-  unit      String             @db.VarChar(50)
-  frequency IndicatorFrequency
-  source    String             @db.VarChar(100)
-  createdAt DateTime           @default(now()) @map("created_at") @db.Timestamptz
+  id              String   @id @default(cuid())
+  countryId       String
+  year            Int
+  quarter         Int?     // 1-4, null for annual
+  gdp             Decimal? @db.Decimal(20, 2) // in USD millions
+  gdpGrowth       Decimal? @db.Decimal(8, 4)  // %
+  gdpPerCapita    Decimal? @db.Decimal(14, 2)
+  inflation       Decimal? @db.Decimal(8, 4)
+  unemployment    Decimal? @db.Decimal(8, 4)
+  debtToGdp       Decimal? @db.Decimal(8, 4)
+  tradeBalance    Decimal? @db.Decimal(20, 2) // USD millions
+  fdi             Decimal? @db.Decimal(20, 2) // foreign direct investment
+  reserves        Decimal? @db.Decimal(20, 2) // foreign reserves
+  interestRate    Decimal? @db.Decimal(8, 4)
+  creditRating    String?  // e.g. "B+" (S&P)
+  ratingAgency    String?
+  easeOfBusiness  Int?     // World Bank ranking
+  hdi             Decimal? @db.Decimal(6, 4)  // Human Development Index
+  povertyRate     Decimal? @db.Decimal(8, 4)
+  source          String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
 
-  observations IndicatorObservation[]
+  country Country @relation(fields: [countryId], references: [id])
 
-  @@index([country])
+  @@unique([countryId, year, quarter])
+  @@index([countryId, year])
   @@map("economic_indicators")
 }
 
-// TimescaleDB hypertable, partitioned on `time`.
-model IndicatorObservation {
-  time        DateTime @db.Timestamptz
-  indicatorId String   @map("indicator_id") @db.Uuid
-  value       Decimal  @db.Decimal(18, 4)
+model EconomicReport {
+  id          String   @id @default(cuid())
+  countryId   String?
+  title       String
+  summary     String
+  content     String
+  source      String
+  sourceUrl   String?
+  category    EconReportCategory
+  publishedAt DateTime
+  createdAt   DateTime @default(now())
 
-  indicator EconomicIndicator @relation(fields: [indicatorId], references: [id], onDelete: Cascade)
+  country Country? @relation(fields: [countryId], references: [id])
 
-  @@id([time, indicatorId])
-  @@index([indicatorId, time(sort: Desc)])
-  @@map("indicator_observations")
+  @@index([category])
+  @@index([publishedAt])
+  @@map("economic_reports")
 }
 
-// =========================================================
-// Live broadcasts (LiveKit)
-// =========================================================
+enum EconReportCategory {
+  GDP
+  TRADE
+  MONETARY_POLICY
+  FISCAL_POLICY
+  INVESTMENT
+  INFRASTRUCTURE
+  ENERGY
+  AGRICULTURE
+  TECHNOLOGY
+  DEMOGRAPHICS
+}
 
-model Broadcast {
-  id           String           @id @default(uuid()) @db.Uuid
-  // LiveKit room name, e.g. 'brent-crude-analysis'
-  roomName     String           @unique @map("room_name") @db.VarChar(100)
-  title        String           @db.VarChar(255)
-  description  String?
-  status       BroadcastStatus  @default(SCHEDULED)
-  // Minimum tier required to receive a LiveKit token
-  requiredTier SubscriptionTier @default(PREMIUM) @map("required_tier")
-  // LL-HLS playback URL once the stream is egressed to a CDN
-  hlsUrl       String?          @map("hls_url")
-  hostId       String?          @map("host_id") @db.Uuid
-  scheduledAt  DateTime?        @map("scheduled_at") @db.Timestamptz
-  startedAt    DateTime?        @map("started_at") @db.Timestamptz
-  endedAt      DateTime?        @map("ended_at") @db.Timestamptz
-  createdAt    DateTime         @default(now()) @map("created_at") @db.Timestamptz
+// ═══════════════════════════════════════════
+// NEWS
+// ═══════════════════════════════════════════
 
-  host Author? @relation(fields: [hostId], references: [id], onDelete: SetNull)
+model NewsArticle {
+  id           String   @id @default(cuid())
+  title        String
+  slug         String   @unique
+  summary      String
+  content      String
+  imageUrl     String?
+  videoUrl     String?
+  source       String?
+  sourceUrl    String?
+  authorId     String?
+  authorName   String?
+  category     NewsCategory
+  tags         String[] // PostgreSQL array
+  countries    String[] // ISO codes of relevant countries
+  isBreaking   Boolean  @default(false)
+  isFeatured   Boolean  @default(false)
+  isPublished  Boolean  @default(true)
+  viewCount    Int      @default(0)
+  publishedAt  DateTime @default(now())
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
-  @@index([status, scheduledAt])
-  @@map("broadcasts")
+  comments     NewsComment[]
+  bookmarks    Bookmark[]
+
+  @@index([category])
+  @@index([publishedAt])
+  @@index([isBreaking])
+  @@index([isFeatured])
+  @@map("news_articles")
+}
+
+enum NewsCategory {
+  MARKETS
+  ECONOMY
+  BUSINESS
+  POLITICS
+  GOVERNMENT
+  TECHNOLOGY
+  ENERGY
+  AGRICULTURE
+  INFRASTRUCTURE
+  TRADE
+  BANKING
+  COMMODITIES
+  OPINION
+  ANALYSIS
+  BREAKING
+}
+
+model NewsComment {
+  id        String   @id @default(cuid())
+  articleId String
+  userId    String
+  content   String
+  parentId  String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  article   NewsArticle @relation(fields: [articleId], references: [id], onDelete: Cascade)
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  parent    NewsComment? @relation("CommentReplies", fields: [parentId], references: [id])
+  replies   NewsComment[] @relation("CommentReplies")
+
+  @@index([articleId])
+  @@map("news_comments")
+}
+
+model BreakingNewsStrap {
+  id        String   @id @default(cuid())
+  text      String
+  category  NewsCategory
+  priority  Int      @default(0) // higher = more important
+  link      String?
+  isActive  Boolean  @default(true)
+  expiresAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([isActive, priority])
+  @@map("breaking_news_straps")
+}
+
+// ═══════════════════════════════════════════
+// TV & MEDIA
+// ═══════════════════════════════════════════
+
+model TVChannel {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String   @unique
+  description String?
+  logoUrl     String?
+  streamUrl   String?  // HLS/RTMP URL
+  isLive      Boolean  @default(false)
+  viewerCount Int      @default(0)
+  category    TVCategory
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  schedule    TVSchedule[]
+  recordings  TVRecording[]
+
+  @@map("tv_channels")
+}
+
+enum TVCategory {
+  MARKETS
+  NEWS
+  ANALYSIS
+  INTERVIEW
+  DOCUMENTARY
+  PANEL
+  SPECIAL
+}
+
+model TVSchedule {
+  id          String   @id @default(cuid())
+  channelId   String
+  title       String
+  description String?
+  host        String?
+  guests      String[] // Array of guest names
+  startTime   DateTime
+  endTime     DateTime
+  isLive      Boolean  @default(false)
+  isRecurring Boolean  @default(false)
+  recurRule   String?  // iCal RRULE format
+  thumbnailUrl String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  channel TVChannel @relation(fields: [channelId], references: [id])
+
+  @@index([channelId, startTime])
+  @@index([startTime])
+  @@map("tv_schedules")
+}
+
+model TVRecording {
+  id          String   @id @default(cuid())
+  channelId   String
+  title       String
+  slug        String   @unique
+  description String?
+  videoUrl    String   // S3/MinIO URL
+  thumbnailUrl String?
+  duration    Int?     // seconds
+  host        String?
+  guests      String[]
+  tags        String[]
+  category    TVCategory
+  viewCount   Int      @default(0)
+  isPublished Boolean  @default(true)
+  publishedAt DateTime @default(now())
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  channel TVChannel @relation(fields: [channelId], references: [id])
+
+  @@index([category])
+  @@index([publishedAt])
+  @@map("tv_recordings")
+}
+
+// ═══════════════════════════════════════════
+// BUSINESS PROFILES
+// ═══════════════════════════════════════════
+
+model BusinessProfile {
+  id           String   @id @default(cuid())
+  userId       String?  @unique // if claimed by a user
+  slug         String   @unique
+  name         String
+  title        String?  // "CEO", "Founder & Chairman"
+  company      String?
+  bio          String?
+  fullBio      String?
+  avatarUrl    String?
+  coverUrl     String?
+  country      String?
+  city         String?
+  industry     String?
+  website      String?
+  linkedin     String?
+  twitter      String?
+  netWorth     String?  // display text e.g. "$2.1B"
+  netWorthUSD  Decimal? @db.Decimal(20, 2)
+  isVerified   Boolean  @default(false)
+  isFeatured   Boolean  @default(false)
+  viewCount    Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user         User?    @relation(fields: [userId], references: [id])
+  deals        Deal[]
+  achievements Achievement[]
+
+  @@index([industry])
+  @@index([country])
+  @@map("business_profiles")
+}
+
+model Deal {
+  id          String   @id @default(cuid())
+  profileId   String
+  title       String
+  description String?
+  value       String?  // display text
+  valueUSD    Decimal? @db.Decimal(20, 2)
+  type        DealType
+  status      DealStatus @default(ANNOUNCED)
+  parties     String[] // other companies/people involved
+  sector      String?
+  date        DateTime?
+  sourceUrl   String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  profile BusinessProfile @relation(fields: [profileId], references: [id])
+
+  @@index([type])
+  @@index([status])
+  @@map("deals")
+}
+
+enum DealType {
+  ACQUISITION
+  MERGER
+  INVESTMENT
+  IPO
+  FUNDING_ROUND
+  PARTNERSHIP
+  JOINT_VENTURE
+  DIVESTITURE
+}
+
+enum DealStatus {
+  ANNOUNCED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+model Achievement {
+  id        String   @id @default(cuid())
+  profileId String
+  title     String
+  year      Int?
+  category  String?
+  createdAt DateTime @default(now())
+
+  profile BusinessProfile @relation(fields: [profileId], references: [id])
+
+  @@map("achievements")
+}
+
+// ═══════════════════════════════════════════
+// AfDEC — COMMUNITY & CHAT
+// ═══════════════════════════════════════════
+
+model Community {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String   @unique
+  description String?
+  avatarUrl   String?
+  coverUrl    String?
+  category    CommunityCategory
+  ownerId     String
+  isPublic    Boolean  @default(true)
+  isVerified  Boolean  @default(false)
+  memberCount Int      @default(0)
+  rules       String?
+  tags        String[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  owner    User              @relation(fields: [ownerId], references: [id])
+  members  CommunityMember[]
+  channels Channel[]
+
+  @@index([category])
+  @@map("communities")
+}
+
+enum CommunityCategory {
+  STOCKS
+  FOREX
+  COMMODITIES
+  CRYPTO
+  REAL_ESTATE
+  STARTUPS
+  VENTURE_CAPITAL
+  BANKING
+  INSURANCE
+  FINTECH
+  AGRIBUSINESS
+  ENERGY
+  MINING
+  GENERAL
+}
+
+model CommunityMember {
+  id          String   @id @default(cuid())
+  communityId String
+  userId      String
+  role        MemberRole @default(MEMBER)
+  joinedAt    DateTime   @default(now())
+
+  community Community @relation(fields: [communityId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([communityId, userId])
+  @@map("community_members")
+}
+
+enum MemberRole {
+  MEMBER
+  MODERATOR
+  ADMIN
+  OWNER
+}
+
+model Channel {
+  id          String   @id @default(cuid())
+  communityId String
+  name        String
+  slug        String
+  description String?
+  isDefault   Boolean @default(false)
+  createdAt   DateTime @default(now())
+
+  community Community @relation(fields: [communityId], references: [id], onDelete: Cascade)
+  messages  Message[]
+
+  @@unique([communityId, slug])
+  @@map("channels")
+}
+
+model Message {
+  id        String   @id @default(cuid())
+  channelId String
+  userId    String
+  content   String
+  type      MessageType @default(TEXT)
+  fileUrl   String?
+  fileName  String?
+  parentId  String?
+  isEdited  Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  channel  Channel   @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  parent   Message?  @relation("MessageReplies", fields: [parentId], references: [id])
+  replies  Message[] @relation("MessageReplies")
+  reactions Reaction[]
+
+  @@index([channelId, createdAt])
+  @@map("messages")
+}
+
+enum MessageType {
+  TEXT
+  IMAGE
+  FILE
+  LINK
+  POLL
+  MARKET_SHARE // sharing a stock/currency chart
+}
+
+model Reaction {
+  id        String   @id @default(cuid())
+  messageId String
+  userId    String
+  emoji     String
+  createdAt DateTime @default(now())
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@unique([messageId, userId, emoji])
+  @@map("reactions")
+}
+
+// ═══════════════════════════════════════════
+// USER FEATURES
+// ═══════════════════════════════════════════
+
+model Watchlist {
+  id        String   @id @default(cuid())
+  userId    String
+  name      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user  User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items WatchlistItem[]
+
+  @@map("watchlists")
+}
+
+model WatchlistItem {
+  id          String   @id @default(cuid())
+  watchlistId String
+  stockId     String
+  addedAt     DateTime @default(now())
+
+  watchlist Watchlist @relation(fields: [watchlistId], references: [id], onDelete: Cascade)
+  stock    Stock     @relation(fields: [stockId], references: [id], onDelete: Cascade)
+
+  @@unique([watchlistId, stockId])
+  @@map("watchlist_items")
+}
+
+model Bookmark {
+  id        String   @id @default(cuid())
+  userId    String
+  articleId String
+  createdAt DateTime @default(now())
+
+  user    User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  article NewsArticle @relation(fields: [articleId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, articleId])
+  @@map("bookmarks")
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  title     String
+  message   String
+  type      NotificationType
+  link      String?
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead])
+  @@map("notifications")
+}
+
+enum NotificationType {
+  MARKET_ALERT
+  NEWS_BREAKING
+  COMMUNITY_MESSAGE
+  DEAL_ALERT
+  SYSTEM
 }

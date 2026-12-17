@@ -1,0 +1,153 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --color-bg: 255 255 255;
+    --color-surface: 240 248 255;
+    --color-border: 229 228 226;
+    --ticker-speed: 60s;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html {
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    font-family: "Inter", system-ui, -apple-system, sans-serif;
+    background-color: #f0f8ff;
+    color: #0f1419;
+  }
+
+  /* Financial data monospace */
+  .font-tabular {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+  }
+}
+
+@layer components {
+  /* Ticker bar */
+  @keyframes ticker-scroll {
+    0% {
+      transform: translate3d(0, 0, 0);
+    }
+    100% {
+      transform: translate3d(-50%, 0, 0);
+    }
+  }
+
+  .ticker-container {
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  .ticker-track {
+    display: inline-flex;
+    will-change: transform;
+    animation: ticker-scroll var(--ticker-speed) linear infinite;
+  }
+
+  .ticker-track:hover {
+    animation-play-state: paused;
+  }
+
+  /* Breaking news strap */
+  .breaking-strap {
+    @apply bg-brand-50 text-ink-900 text-xs font-medium border-b border-surface-200;
+    overflow: hidden;
+  }
+
+  .breaking-text {
+    display: inline-flex;
+    will-change: transform;
+    animation: ticker-scroll 45s linear infinite;
+  }
+
+  .breaking-text:hover {
+    animation-play-state: paused;
+  }
+
+  /* Live indicator */
+  .live-badge {
+    @apply inline-flex items-center gap-1 px-2 py-0.5 bg-live text-white text-xs font-bold rounded;
+  }
+
+  .live-dot {
+    @apply w-1.5 h-1.5 bg-white rounded-full animate-pulse-live;
+  }
+
+  /* Card styles — flat-face enterprise */
+  .card {
+    @apply bg-white rounded-md border border-surface-200;
+  }
+
+  .card-hover {
+    @apply card transition-colors hover:border-brand-400/70;
+  }
+
+  /* Stock change badges */
+  .change-up {
+    @apply text-finance-up bg-emerald-50 px-1.5 py-0.5 rounded text-xs font-medium;
+  }
+
+  .change-down {
+    @apply text-finance-down bg-red-50 px-1.5 py-0.5 rounded text-xs font-medium;
+  }
+
+  .change-neutral {
+    @apply text-finance-neutral bg-gray-50 px-1.5 py-0.5 rounded text-xs font-medium;
+  }
+
+  /* Section headers */
+  .section-title {
+    @apply text-sm font-semibold text-ink-700 uppercase tracking-wider;
+  }
+
+  /* Scrollbar */
+  .scrollbar-thin::-webkit-scrollbar {
+    width: 4px;
+    height: 4px;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .scrollbar-thin::-webkit-scrollbar-thumb {
+    @apply bg-surface-300 rounded-full;
+  }
+
+  /* Navigation active */
+  .nav-active {
+    @apply text-brand-600 font-medium border-b-2 border-brand-500;
+  }
+
+  /* Skeleton loader */
+  .skeleton {
+    @apply animate-pulse bg-surface-200 rounded;
+  }
+}
+
+@layer utilities {
+  .text-balance {
+    text-wrap: balance;
+  }
+
+  .gradient-brand {
+    background: linear-gradient(135deg, #ff7f7f 0%, #f08080 100%);
+  }
+
+  .gradient-financial {
+    background: linear-gradient(to right, #f0f8ff, #ffe4e1);
+  }
+}
